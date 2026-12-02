@@ -1,31 +1,42 @@
 // localStorage の読み書きと旧データの移行
 
+import { sliceHours, toMinutes, type Rate, type Slice } from './pay';
+
+export type { Rate, Slice };
+
 export type Workplace = {
   id: string;
   name: string;
   payday: number;
   closingDay: number | null;
   defaultWage: number;
+  rates: Rate[];
+  useTimes: boolean;
 };
 
 export type ShiftRecord = {
   id: string;
   workplaceId: string;
   date: string;
+  startAt: string | null;
+  endAt: string | null;
+  breakMin: number;
   hours: number;
   wage: number;
+  breakdown: Slice[];
   dailyPay: number;
   createdAt: string;
 };
 
 export type Store = {
-  schemaVersion: 3;
+  schemaVersion: 4;
   workplaces: Workplace[];
   records: ShiftRecord[];
   lastWorkplaceId: string;
 };
 
-const KEY = 'logpay_v3';
+const KEY = 'logpay_v4';
+const KEY_V3 = 'logpay_v3';
 const KEY_V2 = 'logpay_v2';
 const LEGACY_PAYDAY = 'logpay_payday';
 const LEGACY_WAGE = 'logpay_default_wage';
@@ -33,6 +44,7 @@ const LEGACY_RECORDS = 'logpay_records';
 
 // 選択が1行に収まる数。読み込みでは超えていても受け入れる
 export const MAX_WORKPLACES = 3;
+export const MAX_RATES = 3;
 export const NAME_MAX = 12;
 
 const DEFAULT_PAYDAY = 10;
@@ -62,6 +74,11 @@ export function newId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+// 足した直後に深夜の割増が入っているようにしておく
+export function newRate(baseWage: number): Rate {
+  return { id: newId(), from: '22:00', to: '05:00', wage: Math.floor(baseWage * 1.25) };
+}
+
 export function newWorkplace(name = ''): Workplace {
   return {
     id: newId(),
@@ -69,6 +86,8 @@ export function newWorkplace(name = ''): Workplace {
     payday: DEFAULT_PAYDAY,
     closingDay: null,
     defaultWage: DEFAULT_WAGE,
+    rates: [],
+    useTimes: false,
   };
 }
 
@@ -83,14 +102,44 @@ function isDateString(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
+function parseTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const m = toMinutes(value);
+  if (m === null) return null;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
 function cleanName(value: unknown): string {
   return typeof value === 'string' ? value.trim().slice(0, NAME_MAX) : '';
+}
+
+function parseRate(value: unknown): Rate | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const r = value as Record<string, unknown>;
+  const from = parseTime(r.from);
+  const to = parseTime(r.to);
+  if (from === null || to === null || from === to) return null;
+  return {
+    id: typeof r.id === 'string' && r.id !== '' ? r.id : newId(),
+    from,
+    to,
+    wage: clampWage(r.wage, DEFAULT_WAGE),
+  };
 }
 
 // v2 の settings も同じ形なので, そのまま勤務先として読める
 function parseWorkplace(value: unknown): Workplace | null {
   if (typeof value !== 'object' || value === null) return null;
   const w = value as Record<string, unknown>;
+
+  const rates: Rate[] = [];
+  if (Array.isArray(w.rates)) {
+    for (const r of w.rates) {
+      const rate = parseRate(r);
+      if (rate !== null) rates.push(rate);
+    }
+  }
+
   return {
     id: typeof w.id === 'string' && w.id !== '' ? w.id : newId(),
     name: cleanName(w.name),
@@ -98,7 +147,24 @@ function parseWorkplace(value: unknown): Workplace | null {
     closingDay:
       w.closingDay === null || w.closingDay === undefined ? null : clampDay(w.closingDay, 31),
     defaultWage: clampWage(w.defaultWage, DEFAULT_WAGE),
+    rates,
+    useTimes: w.useTimes === true,
   };
+}
+
+function parseBreakdown(value: unknown): Slice[] {
+  if (!Array.isArray(value)) return [];
+  const out: Slice[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) continue;
+    const s = item as Record<string, unknown>;
+    const wage = Math.floor(Number(s.wage));
+    const minutes = Math.round(Number(s.minutes));
+    if (!Number.isFinite(wage) || wage <= 0) continue;
+    if (!Number.isFinite(minutes) || minutes <= 0) continue;
+    out.push({ wage, minutes });
+  }
+  return out;
 }
 
 // 壊れた要素は捨て, 足りない項目は補う
@@ -115,14 +181,24 @@ function parseRecord(value: unknown, ids: Set<string>, fallback: string): ShiftR
   const stored = Math.floor(Number(r.dailyPay));
   const dailyPay = Number.isFinite(stored) && stored >= 0 ? stored : Math.floor(hours * wage);
 
+  // 内訳が無い古い記録は, 時給ひとつ分として作る。金額は動かさない
+  const parsed = parseBreakdown(r.breakdown);
+  const breakdown = parsed.length > 0 ? parsed : sliceHours(hours, wage);
+
+  const breakMin = Math.round(Number(r.breakMin));
+
   return {
     id: typeof r.id === 'string' && r.id !== '' ? r.id : newId(),
     // 知らない勤務先を指していたら最初の勤務先に寄せる
     workplaceId:
       typeof r.workplaceId === 'string' && ids.has(r.workplaceId) ? r.workplaceId : fallback,
     date: r.date,
+    startAt: parseTime(r.startAt),
+    endAt: parseTime(r.endAt),
+    breakMin: Number.isFinite(breakMin) && breakMin > 0 ? breakMin : 0,
     hours,
     wage,
+    breakdown,
     dailyPay,
     createdAt:
       typeof r.createdAt === 'string' && r.createdAt !== ''
@@ -162,7 +238,7 @@ function readWorkplaces(s: Record<string, unknown>): Workplace[] {
   return out;
 }
 
-// v3 でも v2 でも読める。勤務先は必ず1つ以上になる
+// v4 でも v3 でも v2 でも読める。勤務先は必ず1つ以上になる
 export function parseStore(value: unknown): Store | null {
   if (typeof value !== 'object' || value === null) return null;
   const s = value as Record<string, unknown>;
@@ -177,7 +253,7 @@ export function parseStore(value: unknown): Store | null {
       ? s.lastWorkplaceId
       : fallback;
 
-  return { schemaVersion: 3, workplaces, records, lastWorkplaceId: last };
+  return { schemaVersion: 4, workplaces, records, lastWorkplaceId: last };
 }
 
 // 壊れた JSON でも起動できるように囲む
@@ -194,7 +270,7 @@ function readJson(key: string): unknown {
 
 function emptyStore(): Store {
   const wp = newWorkplace();
-  return { schemaVersion: 3, workplaces: [wp], records: [], lastWorkplaceId: wp.id };
+  return { schemaVersion: 4, workplaces: [wp], records: [], lastWorkplaceId: wp.id };
 }
 
 function loadLegacy(): Store | null {
@@ -209,27 +285,24 @@ function loadLegacy(): Store | null {
 
   const raw = readJson(LEGACY_RECORDS);
   const wp: Workplace = {
-    id: newId(),
-    name: '',
+    ...newWorkplace(),
     payday: clampDay(payday, DEFAULT_PAYDAY),
-    closingDay: null,
     defaultWage: clampWage(wage, DEFAULT_WAGE),
   };
   const records = parseRecords(raw, new Set([wp.id]), wp.id);
   if (payday === null && wage === null && records.length === 0) return null;
 
-  return { schemaVersion: 3, workplaces: [wp], records, lastWorkplaceId: wp.id };
+  return { schemaVersion: 4, workplaces: [wp], records, lastWorkplaceId: wp.id };
 }
 
 // 旧キーは消さずに残す（戻せるように）
 export function loadStore(): Store {
-  const fromV3 = parseStore(readJson(KEY));
-  if (fromV3 !== null) return fromV3;
-
-  const fromV2 = parseStore(readJson(KEY_V2));
-  if (fromV2 !== null) {
-    saveStore(fromV2);
-    return fromV2;
+  for (const key of [KEY, KEY_V3, KEY_V2]) {
+    const store = parseStore(readJson(key));
+    if (store !== null) {
+      if (key !== KEY) saveStore(store);
+      return store;
+    }
   }
 
   const legacy = loadLegacy();

@@ -8,8 +8,10 @@ main {
 
 .head-actions {
   display: flex;
-  flex: none;
-  gap: 16px;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px 16px;
 }
 
 /* 見出しと設定ボタン */
@@ -46,9 +48,9 @@ h1 {
 
 /* 設定 */
 
+/* 設定は単独で出すので, 下の区切り線は要らない */
 .settings {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 18px 0 8px;
 }
 
 .row {
@@ -519,6 +521,25 @@ footer {
   margin-top: 10px;
 }
 
+/* 見た目の切り替え */
+
+.theme-setting {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--line);
+}
+
+.theme-setting h3 {
+  margin-bottom: 8px;
+  color: var(--ink-2);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.theme-toggle {
+  flex-wrap: wrap;
+}
+
 /* グラフ */
 
 .chart-section {
@@ -708,10 +729,15 @@ footer {
 /* 紋は黒 + アルファ。暗い背景では沈むので白へ反転する。
    brightness(0) で一度真っ黒にしてから invert(1) で白にする。
    アルファはそのまま残るので形は変わらない */
+/* 紋は黒一色なので, 暗い地では白く起こす */
 @media (prefers-color-scheme: dark) {
-  .about-mon {
+  :root:not([data-theme='light']) .about-mon {
     filter: brightness(0) invert(1);
   }
+}
+
+:root[data-theme='dark'] .about-mon {
+  filter: brightness(0) invert(1);
 }
 
 .about h2 {
@@ -868,5 +894,79 @@ footer {
 @media (display-mode: standalone) {
   main {
     padding-top: calc(34px + env(safe-area-inset-top));
+  }
+}
+
+/* 時刻で入れるか, 時間で入れるか */
+
+.input-mode {
+  display: inline-flex;
+  margin-bottom: 14px;
+}
+
+.form-note strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.slices {
+  display: block;
+  margin-top: 3px;
+}
+
+.slices span + span::before {
+  content: ' / ';
+}
+
+/* 時間帯の時給 */
+
+.rates {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line);
+}
+
+.rates h4 {
+  margin: 0 0 8px;
+  color: var(--ink-2);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.rate {
+  align-items: flex-end;
+  margin-top: 10px;
+}
+
+.rate label {
+  min-width: 72px;
+}
+
+.rate-del {
+  flex: none;
+  margin-left: 0;
+  padding-bottom: 10px;
+  font-size: 0.75rem;
+}
+
+.rates > .link-btn {
+  margin-top: 12px;
+}
+
+.add-workplace {
+  margin-top: 18px;
+}
+
+/* 細い端末では時刻の欄が3つ並ばないので2段にする */
+@media (max-width: 380px) {
+  .times label {
+    flex: 1 1 calc(50% - 6px);
+  }
+}
+
+/* 時間帯の行は「消す」の分だけ狭いので, 早めに2段にする */
+@media (max-width: 440px) {
+  .rate label {
+    flex: 1 1 calc(50% - 6px);
   }
 }

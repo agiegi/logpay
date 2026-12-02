@@ -4,6 +4,8 @@ import About from './About';
 import Chart from './Chart';
 import EditDialog from './EditDialog';
 import InstallPrompt from './InstallPrompt';
+import ShiftFields from './ShiftFields';
+import ShiftSummary from './ShiftSummary';
 import WorkplacePicker from './WorkplacePicker';
 import WorkplaceSettings from './WorkplaceSettings';
 import { exportStore, importStore } from './lib/backup';
@@ -17,9 +19,17 @@ import {
   periodOfPayday,
   today,
 } from './lib/period';
+import { computeShift, formatMinutes, type ShiftInput } from './lib/pay';
 import { monthlyTotals, weeklyTotals } from './lib/stats';
 import {
-  clampWage,
+  applyTheme,
+  loadTheme,
+  saveTheme,
+  watchSystemTheme,
+  THEME_OPTIONS,
+  type Theme,
+} from './lib/theme';
+import {
   displayName,
   loadStore,
   newId,
@@ -65,12 +75,19 @@ export default function App() {
   const [pickedRaw, setPicked] = useState(initial.lastWorkplaceId);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(loadTheme);
   const [editing, setEditing] = useState<ShiftRecord | null>(null);
   const [span, setSpan] = useState<'month' | 'week'>('month');
 
   const [workDate, setWorkDate] = useState(() => formatDate(new Date()));
-  const [hours, setHours] = useState('4');
-  const [wage, setWage] = useState(String(initial.workplaces[0].defaultWage));
+  const [input, setInput] = useState<ShiftInput>(() => ({
+    useTimes: initial.workplaces[0].useTimes,
+    startAt: '18:00',
+    endAt: '23:00',
+    breakMin: '',
+    hours: '4',
+    wage: String(initial.workplaces[0].defaultWage),
+  }));
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -85,8 +102,18 @@ export default function App() {
   const many = workplaces.length > 1;
 
   useEffect(() => {
-    saveStore({ schemaVersion: 3, workplaces, records, lastWorkplaceId: picked });
+    saveStore({ schemaVersion: 4, workplaces, records, lastWorkplaceId: picked });
   }, [workplaces, records, picked]);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  // 「端末に合わせる」の間だけ, 端末側の切り替えに付いていく
+  useEffect(() => {
+    if (theme !== 'auto') return;
+    return watchSystemTheme(() => applyTheme('auto'));
+  }, [theme]);
 
   useEffect(
     () => () => {
@@ -193,29 +220,36 @@ export default function App() {
     workDate === ''
       ? null
       : paydayFor(workDate, pickedPlace.payday, pickedPlace.closingDay);
+  const formResult = computeShift(input, pickedPlace.rates);
 
   const handlePick = (id: string) => {
     setPicked(id);
     const wp = wpById.get(id);
-    if (wp !== undefined) setWage(String(wp.defaultWage));
+    if (wp !== undefined) {
+      setInput((v) => ({ ...v, wage: String(wp.defaultWage), useTimes: wp.useTimes }));
+    }
   };
 
   const handleWorkplacesChange = (next: Workplace[]) => {
     // 選んでいる勤務先の基本時給が変わったら, 入力欄も合わせる
     const before = workplaces.find((w) => w.id === picked);
     const after = next.find((w) => w.id === picked);
-    if (before !== undefined && after !== undefined && before.defaultWage !== after.defaultWage) {
-      setWage(String(after.defaultWage));
+    if (before !== undefined && after !== undefined) {
+      if (before.defaultWage !== after.defaultWage) {
+        setInput((v) => ({ ...v, wage: String(after.defaultWage) }));
+      }
+      // 設定で切り替えたらその場で入力欄も変える
+      if (before.useTimes !== after.useTimes) {
+        setInput((v) => ({ ...v, useTimes: after.useTimes }));
+      }
     }
     setWorkplaces(next);
   };
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
-    const h = Number(hours);
-    const w = clampWage(wage, 0);
-    if (!workDate || !Number.isFinite(h) || h <= 0 || w <= 0) {
-      setError('日付, 時間, 時給をもう一度確かめてください。');
+    if (!workDate || formResult === null) {
+      setError('日付と時間をもう一度確かめてください。休憩は勤務時間より短くしてください。');
       return;
     }
 
@@ -223,15 +257,18 @@ export default function App() {
       id: newId(),
       workplaceId: picked,
       date: workDate,
-      hours: h,
-      wage: w,
-      dailyPay: Math.floor(h * w),
+      startAt: input.useTimes ? input.startAt : null,
+      endAt: input.useTimes ? input.endAt : null,
+      breakMin: input.useTimes && input.breakMin !== '' ? Math.round(Number(input.breakMin)) : 0,
+      hours: formResult.hours,
+      wage: Math.floor(Number(input.wage)),
+      breakdown: formResult.breakdown,
+      dailyPay: formResult.dailyPay,
       createdAt: new Date().toISOString(),
     };
 
     setError('');
     setRecords((prev) => sortRecords([record, ...prev]));
-    setWage(String(pickedPlace.defaultWage));
   };
 
   const handleSaveEdit = (next: ShiftRecord) => {
@@ -255,7 +292,7 @@ export default function App() {
   };
 
   const handleExport = () => {
-    exportStore({ schemaVersion: 3, workplaces, records, lastWorkplaceId: picked });
+    exportStore({ schemaVersion: 4, workplaces, records, lastWorkplaceId: picked });
     setNotice(`${records.length}件を書き出しました。`);
   };
 
@@ -269,7 +306,11 @@ export default function App() {
       setWorkplaces(store.workplaces);
       setRecords(store.records);
       setPicked(store.lastWorkplaceId);
-      setWage(String(store.workplaces[0].defaultWage));
+      setInput((v) => ({
+        ...v,
+        wage: String(store.workplaces[0].defaultWage),
+        useTimes: store.workplaces[0].useTimes,
+      }));
       setNotice(`${store.records.length}件を読み込みました。`);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : '読み込めませんでした。');
@@ -289,7 +330,11 @@ export default function App() {
             className="link-btn"
             aria-expanded={isSettingsOpen}
             aria-controls="settings"
-            onClick={() => setIsSettingsOpen(!isSettingsOpen)}
+            onClick={() => {
+              setIsSettingsOpen(!isSettingsOpen);
+              // 画面の中身が入れ替わるので, 上から読めるようにする
+              window.scrollTo({ top: 0 });
+            }}
           >
             {isSettingsOpen ? '設定を閉じる' : '設定'}
           </button>
@@ -308,6 +353,25 @@ export default function App() {
             records={records}
             onChange={handleWorkplacesChange}
           />
+
+          <div className="theme-setting">
+            <h3>見た目</h3>
+            <div className="toggle theme-toggle" role="group" aria-label="見た目">
+              {THEME_OPTIONS.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  aria-pressed={theme === o.value}
+                  onClick={() => {
+                    setTheme(o.value);
+                    saveTheme(o.value);
+                  }}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="backup">
             <h3>記録の持ち出し</h3>
@@ -342,182 +406,165 @@ export default function App() {
         </section>
       )}
 
-      <section className="summary" aria-labelledby="summary-heading">
-        {many ? (
-          <>
-            <h2 id="summary-heading" className="summary-label">これから入る分</h2>
-            <p className="amount" aria-live="polite">{yen(comingTotal)}</p>
-            {rows.length === 0 ? (
-              <p className="period">まだ記録がありません。</p>
-            ) : (
-              <ul className="upcoming">
-                {rows.map((u) => (
-                  <li key={u.id}>
-                    <span className="up-date">{shortDate(u.payday)}</span>
-                    <span className="up-name">{u.name}</span>
-                    <span className="up-amount">{yen(u.total)}</span>
-                    <span className="up-days">{countdownOf(u.daysLeft)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        ) : (
-          <>
-            <h2 id="summary-heading" className="summary-label">
-              次回支給予定（{slash(single.payday)}・{countdownOf(single.daysLeft)}）
-            </h2>
-            <p className="amount" aria-live="polite">{yen(comingTotal)}</p>
-            <p className="period">
-              対象 {slash(single.periodStart)} – {slash(single.periodEnd)}
-              {single.closingDay === null ? '（締め日なし）' : ''}
-            </p>
-          </>
-        )}
-
-        <dl className="stats">
-          <div>
-            <dt>支給済みの累計</dt>
-            <dd>{yen(paidTotal)}</dd>
-          </div>
-          {laterTotal > 0 && (
-            <div>
-              <dt>それ以降の見込み</dt>
-              <dd>{yen(laterTotal)}</dd>
-            </div>
+      {!isSettingsOpen && (
+        <>
+        <section className="summary" aria-labelledby="summary-heading">
+          {many ? (
+            <>
+              <h2 id="summary-heading" className="summary-label">これから入る分</h2>
+              <p className="amount" aria-live="polite">{yen(comingTotal)}</p>
+              {rows.length === 0 ? (
+                <p className="period">まだ記録がありません。</p>
+              ) : (
+                <ul className="upcoming">
+                  {rows.map((u) => (
+                    <li key={u.id}>
+                      <span className="up-date">{shortDate(u.payday)}</span>
+                      <span className="up-name">{u.name}</span>
+                      <span className="up-amount">{yen(u.total)}</span>
+                      <span className="up-days">{countdownOf(u.daysLeft)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <>
+              <h2 id="summary-heading" className="summary-label">
+                次回支給予定（{slash(single.payday)}・{countdownOf(single.daysLeft)}）
+              </h2>
+              <p className="amount" aria-live="polite">{yen(comingTotal)}</p>
+              <p className="period">
+                対象 {slash(single.periodStart)} – {slash(single.periodEnd)}
+                {single.closingDay === null ? '（締め日なし）' : ''}
+              </p>
+            </>
           )}
-        </dl>
-      </section>
 
-      <form onSubmit={handleAdd} aria-labelledby="form-heading">
-        <h2 id="form-heading" className="sr-only">勤務を記録する</h2>
+          <dl className="stats">
+            <div>
+              <dt>支給済みの累計</dt>
+              <dd>{yen(paidTotal)}</dd>
+            </div>
+            {laterTotal > 0 && (
+              <div>
+                <dt>それ以降の見込み</dt>
+                <dd>{yen(laterTotal)}</dd>
+              </div>
+            )}
+          </dl>
+        </section>
 
-        <WorkplacePicker workplaces={workplaces} value={picked} onChange={handlePick} />
+        <form onSubmit={handleAdd} aria-labelledby="form-heading">
+          <h2 id="form-heading" className="sr-only">勤務を記録する</h2>
 
-        <div className="row">
-          <label className="date-field">
-            日付
-            <input
-              type="date"
-              value={workDate}
-              onChange={(e) => setWorkDate(e.target.value)}
-              required
-            />
-          </label>
-          <label>
-            時間（h）
-            <input
-              type="number"
-              step="0.25"
-              min="0.25"
-              max="24"
-              value={hours}
-              onChange={(e) => setHours(e.target.value)}
-              required
-            />
-          </label>
-          <label>
-            時給（円）
-            <input
-              type="number"
-              step="1"
-              min="1"
-              value={wage}
-              onChange={(e) => setWage(e.target.value)}
-              required
-            />
-          </label>
-        </div>
+          <WorkplacePicker workplaces={workplaces} value={picked} onChange={handlePick} />
 
-        {formPayday !== null && (
-          <p className="note form-note">この分は {slash(formPayday)} に支給される分です。</p>
-        )}
-        <button type="submit" className="primary-btn">記録を追加</button>
-        {error !== '' && <p className="error" role="alert">{error}</p>}
-      </form>
-
-      <InstallPrompt hasRecords={records.length > 0} />
-
-      <section className="chart-section" aria-labelledby="chart-heading">
-        <div className="section-head">
-          <h2 id="chart-heading">稼いだ額</h2>
-          <div className="toggle" role="group" aria-label="グラフの単位">
-            <button
-              type="button"
-              aria-pressed={span === 'month'}
-              onClick={() => setSpan('month')}
-            >
-              月ごと
-            </button>
-            <button
-              type="button"
-              aria-pressed={span === 'week'}
-              onClick={() => setSpan('week')}
-            >
-              週ごと
-            </button>
+          <div className="row">
+            <label className="date-field">
+              日付
+              <input
+                type="date"
+                value={workDate}
+                onChange={(e) => setWorkDate(e.target.value)}
+                required
+              />
+            </label>
           </div>
-        </div>
-        <Chart buckets={buckets} unitName={span === 'month' ? '月' : '週'} />
-      </section>
 
-      <section className="history" aria-labelledby="history-heading">
-        <h2 id="history-heading">履歴（{records.length}件）</h2>
+          <ShiftFields value={input} onChange={setInput} />
+          <ShiftSummary input={input} result={formResult} payday={formPayday} />
 
-        {groups.length === 0 ? (
-          <p className="empty">記録はまだありません。上のフォームから追加できます。</p>
-        ) : (
-          groups.map((group) => {
-            const isPaid = group.payday < todayStr;
-            return (
-              <article className="group" key={group.key}>
-                <header className="group-head">
-                  <h3>
-                    {many && <span className="group-name">{nameOf(group.workplaceId)}</span>}
-                    {slash(group.payday)} 支給
-                    <span className={isPaid ? 'badge paid' : 'badge due'}>
-                      {isPaid ? '支給済み' : group.payday === todayStr ? '本日' : '予定'}
-                    </span>
-                  </h3>
-                  <p className="group-sum">{yen(group.total)}</p>
-                  <p className="group-period">
-                    対象 {slash(group.periodStart)} – {slash(group.periodEnd)}・{group.records.length}件
-                  </p>
-                </header>
+          <button type="submit" className="primary-btn">記録を追加</button>
+          {error !== '' && <p className="error" role="alert">{error}</p>}
+        </form>
 
-                <table>
-                  <caption className="sr-only">
-                    {slash(group.payday)}に支給される勤務の一覧
-                  </caption>
-                  <tbody>
-                    {group.records.map((r) => (
-                      <tr key={r.id}>
-                        <th scope="row">{slash(r.date)}</th>
-                        <td className="detail">
-                          {r.hours}h × {r.wage.toLocaleString('ja-JP')}円
-                        </td>
-                        <td className="num">{yen(r.dailyPay)}</td>
-                        <td className="action">
-                          <button
-                            type="button"
-                            className="edit-btn"
-                            onClick={() => setEditing(r)}
-                            aria-label={`${slash(r.date)} ${r.hours}時間の記録を直す`}
-                          >
-                            直す
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </article>
-            );
-          })
-        )}
-      </section>
+        <InstallPrompt hasRecords={records.length > 0} />
 
-      <footer>記録はこの端末のブラウザの中だけに残ります。</footer>
+        <section className="chart-section" aria-labelledby="chart-heading">
+          <div className="section-head">
+            <h2 id="chart-heading">稼いだ額</h2>
+            <div className="toggle" role="group" aria-label="グラフの単位">
+              <button
+                type="button"
+                aria-pressed={span === 'month'}
+                onClick={() => setSpan('month')}
+              >
+                月ごと
+              </button>
+              <button
+                type="button"
+                aria-pressed={span === 'week'}
+                onClick={() => setSpan('week')}
+              >
+                週ごと
+              </button>
+            </div>
+          </div>
+          <Chart buckets={buckets} unitName={span === 'month' ? '月' : '週'} />
+        </section>
+
+        <section className="history" aria-labelledby="history-heading">
+          <h2 id="history-heading">履歴（{records.length}件）</h2>
+
+          {groups.length === 0 ? (
+            <p className="empty">記録はまだありません。上のフォームから追加できます。</p>
+          ) : (
+            groups.map((group) => {
+              const isPaid = group.payday < todayStr;
+              return (
+                <article className="group" key={group.key}>
+                  <header className="group-head">
+                    <h3>
+                      {many && <span className="group-name">{nameOf(group.workplaceId)}</span>}
+                      {slash(group.payday)} 支給
+                      <span className={isPaid ? 'badge paid' : 'badge due'}>
+                        {isPaid ? '支給済み' : group.payday === todayStr ? '本日' : '予定'}
+                      </span>
+                    </h3>
+                    <p className="group-sum">{yen(group.total)}</p>
+                    <p className="group-period">
+                      対象 {slash(group.periodStart)} – {slash(group.periodEnd)}・{group.records.length}件
+                    </p>
+                  </header>
+
+                  <table>
+                    <caption className="sr-only">
+                      {slash(group.payday)}に支給される勤務の一覧
+                    </caption>
+                    <tbody>
+                      {group.records.map((r) => (
+                        <tr key={r.id}>
+                          <th scope="row">{slash(r.date)}</th>
+                          <td className="detail">
+                            {r.startAt !== null && r.endAt !== null
+                              ? `${r.startAt}–${r.endAt} (${formatMinutes(Math.round(r.hours * 60))})`
+                              : `${r.hours}h × ${r.wage.toLocaleString('ja-JP')}円`}
+                          </td>
+                          <td className="num">{yen(r.dailyPay)}</td>
+                          <td className="action">
+                            <button
+                              type="button"
+                              className="edit-btn"
+                              onClick={() => setEditing(r)}
+                              aria-label={`${slash(r.date)} ${r.hours}時間の記録を直す`}
+                            >
+                              直す
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </article>
+              );
+            })
+          )}
+        </section>
+
+        <footer>記録はこの端末のブラウザの中だけに残ります。</footer>
+        </>
+      )}
 
       <About open={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
       {editing !== null && (

@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import {
+  MAX_RATES,
   MAX_WORKPLACES,
   NAME_MAX,
   clampDay,
+  newRate,
   newWorkplace,
+  type Rate,
   type ShiftRecord,
   type Workplace,
 } from './lib/storage';
@@ -44,6 +47,12 @@ export default function WorkplaceSettings({ workplaces, records, onChange }: Pro
 
   const patch = (id: string, change: Partial<Workplace>) =>
     onChange(workplaces.map((w) => (w.id === id ? { ...w, ...change } : w)));
+
+  const patchRate = (wid: string, rid: string, change: Partial<Rate>) => {
+    const w = workplaces.find((x) => x.id === wid);
+    if (w === undefined) return;
+    patch(wid, { rates: w.rates.map((r) => (r.id === rid ? { ...r, ...change } : r)) });
+  };
 
   const used = (id: string) => records.some((r) => r.workplaceId === id);
   const many = workplaces.length > 1;
@@ -156,13 +165,87 @@ export default function WorkplaceSettings({ workplaces, records, onChange }: Pro
               </p>
             </div>
           )}
+
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={w.useTimes}
+              onChange={(e) => patch(w.id, { useTimes: e.target.checked })}
+            />
+            既定で時刻を入れる
+          </label>
+
+          <div className="rates">
+            <h4>時間帯の時給</h4>
+            {w.rates.length === 0 ? (
+              <p className="note">
+                深夜や早朝で時給が変わるなら足してください。足さなければ基本時給だけで計算します。
+              </p>
+            ) : (
+              w.rates.map((r) => (
+                <div className="row rate" key={r.id}>
+                  <label>
+                    開始
+                    <input
+                      type="time"
+                      value={r.from}
+                      onChange={(e) => patchRate(w.id, r.id, { from: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    終了
+                    <input
+                      type="time"
+                      value={r.to}
+                      onChange={(e) => patchRate(w.id, r.id, { to: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    時給（円）
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      step={25}
+                      value={textOf(r.id, 'wage', String(r.wage))}
+                      onChange={(e) => {
+                        setText(r.id, 'wage', e.target.value);
+                        if (isWageValid(e.target.value)) {
+                          patchRate(w.id, r.id, { wage: Number(e.target.value) });
+                        }
+                      }}
+                      onBlur={() => clearText(r.id, 'wage')}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="danger-btn rate-del"
+                    onClick={() => patch(w.id, { rates: w.rates.filter((x) => x.id !== r.id) })}
+                    aria-label={`${r.from} から ${r.to} の時給を消す`}
+                  >
+                    消す
+                  </button>
+                </div>
+              ))
+            )}
+
+            {w.rates.length < MAX_RATES && (
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => patch(w.id, { rates: [...w.rates, newRate(w.defaultWage)] })}
+              >
+                時間帯を追加
+              </button>
+            )}
+          </div>
         </div>
       ))}
 
       {workplaces.length < MAX_WORKPLACES && (
         <button
           type="button"
-          className="link-btn"
+          className="link-btn add-workplace"
           onClick={() => onChange([...workplaces, newWorkplace()])}
         >
           勤務先を追加

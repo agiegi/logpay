@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import ShiftFields from './ShiftFields';
+import ShiftSummary from './ShiftSummary';
 import WorkplacePicker from './WorkplacePicker';
 import { paydayFor } from './lib/period';
-import { clampWage, type ShiftRecord, type Workplace } from './lib/storage';
+import { computeShift, type ShiftInput } from './lib/pay';
+import type { ShiftRecord, Workplace } from './lib/storage';
 
 type Props = {
   record: ShiftRecord;
@@ -22,26 +25,42 @@ export default function EditDialog({
   const dialog = useRef<HTMLDialogElement | null>(null);
   const [workplaceId, setWorkplaceId] = useState(record.workplaceId);
   const [date, setDate] = useState(record.date);
-  const [hours, setHours] = useState(String(record.hours));
-  const [wage, setWage] = useState(String(record.wage));
+  const [input, setInput] = useState<ShiftInput>({
+    useTimes: record.startAt !== null && record.endAt !== null,
+    startAt: record.startAt ?? '18:00',
+    endAt: record.endAt ?? '23:00',
+    breakMin: record.breakMin > 0 ? String(record.breakMin) : '',
+    hours: String(record.hours),
+    wage: String(record.wage),
+  });
   const [error, setError] = useState('');
 
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
 
+  const place = workplaces.find((w) => w.id === workplaceId) ?? workplaces[0];
+  const result = computeShift(input, place.rates);
+  const pay = date === '' ? null : paydayFor(date, place.payday, place.closingDay);
+
   const handleSave = () => {
-    const h = Number(hours);
-    const w = clampWage(wage, 0);
-    if (date === '' || !Number.isFinite(h) || h <= 0 || w <= 0) {
-      setError('日付, 時間, 時給をもう一度確かめてください。');
+    if (date === '' || result === null) {
+      setError('日付と時間をもう一度確かめてください。休憩は勤務時間より短くしてください。');
       return;
     }
-    onSave({ ...record, workplaceId, date, hours: h, wage: w, dailyPay: Math.floor(h * w) });
+    onSave({
+      ...record,
+      workplaceId,
+      date,
+      startAt: input.useTimes ? input.startAt : null,
+      endAt: input.useTimes ? input.endAt : null,
+      breakMin: input.useTimes && input.breakMin !== '' ? Math.round(Number(input.breakMin)) : 0,
+      hours: result.hours,
+      wage: Math.floor(Number(input.wage)),
+      breakdown: result.breakdown,
+      dailyPay: result.dailyPay,
+    });
   };
-
-  const place = workplaces.find((w) => w.id === workplaceId) ?? workplaces[0];
-  const pay = date === '' ? null : paydayFor(date, place.payday, place.closingDay);
 
   return (
     <dialog className="edit" ref={dialog} aria-labelledby="edit-title" onClose={onClose}>
@@ -54,31 +73,9 @@ export default function EditDialog({
         <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
       </label>
 
-      <div className="row">
-        <label>
-          時間（h）
-          <input
-            type="number"
-            step="0.25"
-            min="0.25"
-            max="24"
-            value={hours}
-            onChange={(e) => setHours(e.target.value)}
-          />
-        </label>
-        <label>
-          時給（円）
-          <input
-            type="number"
-            step="1"
-            min="1"
-            value={wage}
-            onChange={(e) => setWage(e.target.value)}
-          />
-        </label>
-      </div>
+      <ShiftFields value={input} onChange={setInput} />
+      <ShiftSummary input={input} result={result} payday={pay} />
 
-      {pay !== null && <p className="note">この分は {pay.replace(/-/g, '/')} に支給されます。</p>}
       {error !== '' && <p className="error" role="alert">{error}</p>}
 
       <div className="edit-actions">

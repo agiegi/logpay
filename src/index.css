@@ -1,7 +1,7 @@
 /* 配色と下敷き。見た目の組み立ては App.css */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   --bg: #fafaf9;
   --surface: #ffffff;
@@ -25,8 +25,11 @@
     'Noto Sans JP', sans-serif;
 }
 
+/* 端末の設定に合わせる。手でライトを選んでいる間はここを外す */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
     --bg: #17161a;
     --surface: #201f24;
     --ink: #f5f5f4;
@@ -44,6 +47,28 @@
     --chart-bar: #d6d3d1;
     --danger: #fca5a5;
   }
+}
+
+/* 手でダークを選んだとき。上のダークと同じ値にしておく */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #17161a;
+  --surface: #201f24;
+  --ink: #f5f5f4;
+  --ink-2: #d6d3d1;
+  --ink-3: #a8a29e;
+  --line: #35323a;
+  --line-2: #28262d;
+  --accent: #f5f5f4;
+  --accent-ink: #1c1917;
+  --focus: #7aa7ff;
+  --paid-bg: rgba(16, 185, 129, 0.16);
+  --paid-ink: #6ee7b7;
+  --due-bg: rgba(245, 158, 11, 0.16);
+  --due-ink: #fcd34d;
+  --chart-bar: #d6d3d1;
+  --danger: #fca5a5;
 }
 
 *,
@@ -77,7 +102,8 @@ dd {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
   color: inherit;
 }
